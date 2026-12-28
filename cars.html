@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מרוץ הממתקים: המכוניות</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Arial Rounded MT Bold", "Varela Round", Arial, sans-serif; color: #5a1f45; }
+  body { background: linear-gradient(#9be3ff, #ffe0f0 62%); }
+  canvas { position: fixed; inset: 0; display: block; touch-action: none; }
+  header { position: relative; padding: 20px 24px; pointer-events: none; }
+  h1 { margin: 0; font-size: clamp(24px, 4vw, 40px); }
+  header p { margin: 4px 0 0; font-size: 16px; }
+  nav { position: fixed; inset: auto 0 0; padding: 16px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  button { font: inherit; font-size: 16px; min-height: 46px; padding: 8px 18px; border: 0; border-radius: 23px; background: #fff; color: #5a1f45; cursor: pointer; box-shadow: 0 3px 0 #e7a9cb; }
+  button[aria-pressed="true"] { background: #5a1f45; color: #fff; box-shadow: 0 3px 0 #2e0d23; }
+  button:focus-visible { outline: 3px solid #1769ff; outline-offset: 2px; }
+  #error { position: fixed; inset: 40% 24px auto; text-align: center; font-size: 20px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <h1>המכוניות של מרוץ הממתקים</h1>
+  <p id="caption"></p>
+</header>
+<p id="error">טוען מכוניות…</p>
+<nav id="nav"></nav>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CARS, createCar, updateCar } from './cars.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.65;
+const sun = new THREE.DirectionalLight('#fff3dc', 2.2);
+sun.position.set(5, 12, 9);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 8, bottom: -8 });
+sun.shadow.normalBias = 0.03;
+scene.add(sun);
+
+const floor = new THREE.Mesh(new THREE.CylinderGeometry(9.8, 10.1, 0.5, 96),
+  new THREE.MeshStandardMaterial({ color: '#ffc4de', roughness: 0.7 }));
+floor.position.y = -0.25;
+floor.scale.z = 0.5;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const cars = CARS.map((info, i) => {
+  const car = createCar(info.id);
+  car.position.x = (i - 1.5) * 3.9;
+  car.rotation.y = 0.45;
+  scene.add(car);
+  return car;
+});
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.maxPolarAngle = 1.5;
+controls.minDistance = 4;
+controls.maxDistance = 60;
+
+let selected = -1, driving = false, cheering = false;
+const caption = document.getElementById('caption');
+const nav = document.getElementById('nav');
+
+function frame() {
+  const all = selected < 0;
+  const halfW = all ? 8.8 : 2.7, halfH = all ? 3 : 2.3;
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const dist = Math.max(halfH / t, halfW / (t * camera.aspect)) + 1.5;
+  controls.target.set(all ? 0 : cars[selected].position.x, 1, 0);
+  camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(0, 0.38, 1).normalize(), dist);
+  controls.update();
+}
+function button(label, onClick, pressed) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => { onClick(); refresh(); };
+  nav.append(b);
+  return () => b.setAttribute('aria-pressed', pressed());
+}
+const select = (i) => { selected = i; cars.forEach((c, k) => { c.visible = i < 0 || k === i; }); frame(); };
+const states = [
+  button('כולן', () => select(-1), () => selected < 0),
+  ...CARS.map((c, i) => button(c.name, () => select(i), () => selected === i)),
+  button('נסיעה', () => { driving = !driving; }, () => driving),
+  button('ידיים למעלה', () => { cheering = !cheering; }, () => cheering),
+];
+function refresh() {
+  states.forEach((f) => f());
+  caption.textContent = selected < 0 ? 'אפשר לגרור כדי לסובב. המכונית עם המספר 08 היא שלך.'
+    : `${CARS[selected].name}: ${CARS[selected].player ? 'המכונית שלך' : 'מכונית של המחשב'}`;
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  frame();
+}
+addEventListener('resize', resize);
+resize();
+refresh();
+document.getElementById('error').remove();
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const steer = driving ? Math.sin(clock.elapsedTime * 1.6) : 0;
+  for (const car of cars) updateCar(car, dt, { speed: driving ? 9 : 0, steer, cheer: cheering });
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

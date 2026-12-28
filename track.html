@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מרוץ הממתקים: המסלול</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Arial Rounded MT Bold", "Varela Round", Arial, sans-serif; color: #5a1f45; }
+  canvas { position: fixed; inset: 0; display: block; touch-action: none; }
+  header { position: relative; padding: 20px 24px; pointer-events: none; }
+  h1 { margin: 0; font-size: clamp(24px, 4vw, 40px); }
+  header p { margin: 4px 0 0; font-size: 16px; }
+  nav { position: fixed; inset: auto 0 0; padding: 16px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  button { font: inherit; font-size: 16px; min-height: 46px; padding: 8px 18px; border: 0; border-radius: 23px; background: #fff; color: #5a1f45; cursor: pointer; box-shadow: 0 3px 0 #e7a9cb; }
+  button[aria-pressed="true"] { background: #5a1f45; color: #fff; box-shadow: 0 3px 0 #2e0d23; }
+  button:focus-visible { outline: 3px solid #1769ff; outline-offset: 2px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <h1>המסלול של מרוץ הממתקים</h1>
+  <p id="caption">שלב 4: קהל הסוכריות מנופף מהיציעים.</p>
+</header>
+<nav id="nav"></nav>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CARS, createCar, updateCar } from './cars.js';
+import { createTrack } from './track.js';
+import { createLandmarks } from './landmarks.js';
+import { createDecor } from './decor.js';
+import { createCrowd } from './crowd.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog('#ffe3d2', 900, 3600);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.6;
+scene.add(new THREE.HemisphereLight('#fff0f6', '#e8b48a', 0.8));
+const sun = new THREE.DirectionalLight('#fff3dc', 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 300 });
+sun.shadow.normalBias = 0.05;
+scene.add(sun, sun.target);
+
+const track = createTrack(scene);
+const landmarks = createLandmarks(scene, track);
+const sp = landmarks.spots, ko = (p, r) => ({ x: p.x, z: p.z, r });
+// Grandstands: by the start line (both sides), and at the cake, the wheel and a croissant jump.
+const flatAt = (u) => [-30, -15, 0, 15, 30].every((d) => Math.abs(track.pointAt(u + d / track.length).position.y) < 0.05);
+const nearest = (u) => { for (let k = 0; k < 60; k++) for (const s of [1, -1]) { const v = u + s * k * 0.002; if (flatAt(v)) return v; } return u; };
+const standSpots = [
+  { u: nearest(0.012), side: 1 }, { u: nearest(0.012), side: -1 },
+  { u: nearest(landmarks.cakeU - 120 / track.length), side: 1 },
+  { u: nearest(landmarks.wheelU + 70 / track.length), side: -1 },
+  { u: nearest(track.jumps[0].u + 110 / track.length), side: 1 },
+  { u: nearest(0.5), side: -1 },
+];
+const crowd = createCrowd(scene, track, standSpots);
+createDecor(scene, track, [ko(sp.cake, 90), ko(sp.wheel, 45), ko(sp.fondue, 110), ko(sp.castle, 420), ko(sp.arch, 25), ...crowd.keepOut]);
+const near = (spot, dx, dy, dz) => () => { camera.position.set(spot.x + dx, dy, spot.z + dz); controls.target.set(spot.x, dy * 0.35, spot.z); };
+
+const lanes = [-0.5, 0.5, -0.5, 0.5];
+const cars = CARS.map((info, i) => {
+  const car = createCar(info.id);
+  car.userData.u = -(4 + Math.floor(i / 2) * 7) / track.length; // 2x2 grid behind the line
+  car.userData.lane = lanes[i];
+  scene.add(car);
+  return car;
+});
+function place(car) {
+  const { position, tangent, slope } = track.pointAt(car.userData.u, car.userData.lane);
+  car.position.copy(position);
+  car.rotation.set(-Math.atan(slope), Math.atan2(tangent.x, tangent.z), 0, 'YXZ');
+}
+cars.forEach(place);
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 9000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = 1.45;
+controls.maxDistance = 2500;
+const views = {
+  overview: () => { camera.position.set(0, 900, 1000); controls.target.set(0, 0, 0); },
+  start: () => { const s = track.pointAt(-0.035, 0.4); camera.position.copy(s.position).add(new THREE.Vector3(0, 9, 0)); controls.target.copy(track.pointAt(0, 0).position); },
+  cake: near(landmarks.spots.cake, -260, 110, 260),
+  castle: near(landmarks.spots.castle, 500, 420, 1700),
+  wheel: () => { const a = track.pointAt(landmarks.wheelU - 90 / track.length, 0); camera.position.copy(a.position).add(new THREE.Vector3(0, 12, 0)); controls.target.copy(track.pointAt(landmarks.wheelU, 0).position).add(new THREE.Vector3(0, 22, 0)); },
+  tunnel: () => { const a = track.pointAt(landmarks.cakeU - 100 / track.length, 0); camera.position.copy(a.position).add(new THREE.Vector3(0, 5, 0)); controls.target.copy(track.pointAt(landmarks.cakeU - 40 / track.length, 0).position).add(new THREE.Vector3(0, 5, 0)); },
+  fondue: near(landmarks.spots.fondue, -200, 120, 240),
+  croissant: () => { const a = track.pointAt(track.jumps[jumpView].u - 70 / track.length, 0.6); camera.position.copy(a.position).add(new THREE.Vector3(0, 14, 0)); controls.target.copy(track.pointAt(track.jumps[jumpView].u + 20 / track.length, 0).position).add(new THREE.Vector3(0, 3, 0)); },
+  crowd: () => { const { position: p, tangent: t } = track.pointAt(standSpots[0].u); const left = new THREE.Vector3(t.z, 0, -t.x); camera.position.copy(p).addScaledVector(left, -5).addScaledVector(t, -32).add(new THREE.Vector3(0, 6, 0)); controls.target.copy(p).addScaledVector(left, 18).add(new THREE.Vector3(0, 5, 0)); },
+  bridge: () => { const b = track.bridge; camera.position.set(b.x - 70, 40, b.z + 60); controls.target.copy(b); },
+};
+let mode = 'overview', driving = false, jumpView = -1;
+
+const nav = document.getElementById('nav');
+const refreshers = [];
+function button(label, onClick, pressed) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => { onClick(); refreshers.forEach((f) => f()); };
+  nav.append(b);
+  refreshers.push(() => b.setAttribute('aria-pressed', pressed()));
+}
+const setView = (v) => { mode = v; if (views[v]) views[v](); controls.enabled = v !== 'chase'; };
+button('מבט על', () => setView('overview'), () => mode === 'overview');
+button('קו הזינוק', () => setView('start'), () => mode === 'start');
+button('הקהל', () => setView('crowd'), () => mode === 'crowd');
+button('הגשר', () => setView('bridge'), () => mode === 'bridge');
+button('העוגה', () => setView('cake'), () => mode === 'cake');
+button('הפונדו', () => setView('fondue'), () => mode === 'fondue');
+button('הקרואסונים', () => { jumpView = (jumpView + 1) % track.jumps.length; setView('croissant'); }, () => mode === 'croissant');
+button('המנהרה', () => setView('tunnel'), () => mode === 'tunnel');
+button('הטירה', () => setView('castle'), () => mode === 'castle');
+button('הגלגל הענק', () => setView('wheel'), () => mode === 'wheel');
+button('מאחורי המכונית', () => { setView('chase'); driving = true; }, () => mode === 'chase');
+button('נסיעה', () => { driving = !driving; }, () => driving);
+refreshers.forEach((f) => f());
+setView('overview');
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+const clock = new THREE.Clock();
+const speeds = [30, 28.5, 29.2, 27.8];
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  cars.forEach((car, i) => {
+    const speed = driving ? speeds[i] : 0;
+    car.userData.u += (speed * dt) / track.length;
+    place(car);
+    updateCar(car, dt, { speed });
+  });
+  landmarks.update(dt);
+  crowd.update(dt);
+  const player = cars[0];
+  if (mode === 'chase') {
+    const back = track.pointAt(player.userData.u - 14 / track.length, player.userData.lane);
+    camera.position.lerp(back.position.add(new THREE.Vector3(0, 6, 0)), 0.15);
+    camera.lookAt(player.position.clone().add(new THREE.Vector3(0, 2, 0)).addScaledVector(track.pointAt(player.userData.u).tangent, 10));
+  } else controls.update();
+  const focus = mode === 'chase' ? player.position : controls.target;
+  sun.target.position.copy(focus);
+  sun.position.copy(focus).add(new THREE.Vector3(60, 120, 80));
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

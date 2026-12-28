@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מרוץ הממתקים: נהיגה</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Arial Rounded MT Bold", "Varela Round", Arial, sans-serif; color: #5a1f45; }
+  canvas { position: fixed; inset: 0; display: block; touch-action: none; }
+  header { position: relative; padding: 20px 24px; pointer-events: none; }
+  h1 { margin: 0; font-size: clamp(24px, 4vw, 40px); }
+  header p, #hud { margin: 4px 0 0; font-size: 16px; }
+  nav { position: fixed; inset: auto 0 0; padding: 16px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+  button { font: inherit; font-size: 16px; min-height: 46px; padding: 8px 18px; border: 0; border-radius: 23px; background: #fff; color: #5a1f45; cursor: pointer; box-shadow: 0 3px 0 #e7a9cb; }
+  button[aria-pressed="true"] { background: #5a1f45; color: #fff; box-shadow: 0 3px 0 #2e0d23; }
+  button:focus-visible { outline: 3px solid #1769ff; outline-offset: 2px; }
+  #hud { position: fixed; inset: auto 0 0; padding: 16px; text-align: center; pointer-events: none; font-size: 18px; }
+  #banner { position: fixed; inset: 30% 0 auto; text-align: center; font-size: clamp(36px, 8vw, 90px); font-weight: bold; color: #fff; text-shadow: 0 4px 0 #c2397a, 0 0 24px #ff8fc8; pointer-events: none; }
+  #banner small { display: block; font-size: 0.35em; margin-top: 10px; }
+  #minimap { position: static; display: block; width: 200px; height: 200px; margin-top: 8px; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-inline-end: 6px; border: 2px solid #fff; vertical-align: -1px; }
+  #board { position: fixed; top: 16px; inset-inline-start: 16px; background: #fffc; border-radius: 16px; padding: 10px 16px; font-size: 18px; line-height: 1.5; pointer-events: none; }
+  #pick { position: fixed; inset: 0; z-index: 10; background: linear-gradient(#ffd6ec, #ffe9c9); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh; }
+  #pick h2 { margin: 0; font-size: clamp(26px, 5vw, 48px); }
+  #pick .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 36vh)); gap: 2.5vh; }
+  #pick .grid button { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px; border-radius: 22px; font-size: clamp(18px, 3vh, 28px); font-weight: bold; }
+  #pick .grid button:hover { transform: scale(1.04); box-shadow: 0 5px 0 #c2397a; }
+  #pick img { width: 100%; aspect-ratio: 4/3; object-fit: cover; border-radius: 14px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="pick"><h2>בחרו את הדמות שלכם</h2><div class="grid"></div></div>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CARS as ALL_CARS, createCar, updateCar } from './cars.js';
+import { createTrack, riverDistance } from './track.js';
+import { createLandmarks } from './landmarks.js';
+import { createDecor } from './decor.js';
+import { createCrowd } from './crowd.js';
+import { createItems, ITEMS } from './items.js';
+import { createCones } from './cones.js';
+
+// --- Character select: pick your car before the race; the chosen one becomes racer 0 ---
+const IMG = { gummy: 'gummy.webp', pistachio: 'pistachio.webp', fox: 'fox.webp', toffee: 'toffee.jpg' };
+const pick = document.getElementById('pick');
+pick.querySelector('.grid').innerHTML = ALL_CARS.map((c, i) => `<button data-i="${i}"><img src="reference/${IMG[c.id]}" alt=""><span>${c.name}</span></button>`).join('');
+const chosen = await new Promise((ok) => pick.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) ok(+b.dataset.i); }));
+pick.remove();
+const racerIdx = [chosen, ...ALL_CARS.map((c, i) => i).filter((i) => i !== chosen)];
+const CARS = racerIdx.map((i) => ALL_CARS[i]);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog('#ffe3d2', 900, 3600);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.6;
+scene.add(new THREE.HemisphereLight('#fff0f6', '#e8b48a', 0.8));
+const sun = new THREE.DirectionalLight('#fff3dc', 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, far: 300 });
+sun.shadow.normalBias = 0.05;
+scene.add(sun, sun.target);
+
+const track = createTrack(scene);
+const landmarks = createLandmarks(scene, track);
+const sp = landmarks.spots, ko = (p, r) => ({ x: p.x, z: p.z, r });
+// Grandstands: by the start line (both sides), and at the cake, the wheel and a croissant jump.
+const flatAt = (u) => [-30, -15, 0, 15, 30].every((d) => Math.abs(track.pointAt(u + d / track.length).position.y) < 0.05);
+const nearest = (u) => { for (let k = 0; k < 60; k++) for (const s of [1, -1]) { const v = u + s * k * 0.002; if (flatAt(v)) return v; } return u; };
+const standSpots = [
+  { u: nearest(0.012), side: 1 }, { u: nearest(0.012), side: -1 },
+  { u: nearest(landmarks.cakeU - 120 / track.length), side: 1 },
+  { u: nearest(landmarks.wheelU + 70 / track.length), side: -1 },
+  { u: nearest(track.jumps[0].u + 110 / track.length), side: 1 },
+  { u: nearest(0.5), side: -1 },
+];
+const crowd = createCrowd(scene, track, standSpots);
+const decor = createDecor(scene, track, [ko(sp.cake, 90), ko(sp.wheel, 45), ko(sp.fondue, 110), ko(sp.castle, 420), ko(sp.arch, 25), ...crowd.keepOut]);
+
+const lanes = [-0.5, 0.5, -0.5, 0.5];
+const cars = CARS.map((info, i) => {
+  const car = createCar(info.id);
+  car.userData.u = -(4 + Math.floor(i / 2) * 7) / track.length; // 2x2 grid behind the line
+  car.userData.lane = lanes[i];
+  car.userData.yaw = 0;
+  scene.add(car);
+  return car;
+});
+function place(car) {
+  const { position, tangent, slope } = track.pointAt(car.userData.u, car.userData.lane);
+  car.position.copy(position);
+  car.rotation.set(-Math.atan(slope), Math.atan2(tangent.x, tangent.z) + car.userData.yaw, 0, 'YXZ');
+}
+cars.forEach(place);
+
+// --- Keyboard: arrows (or WASD) drive the player's car ---
+const keys = {};
+const map = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+addEventListener('keydown', (e) => { if (map[e.code]) { keys[map[e.code]] = true; e.preventDefault(); } });
+addEventListener('keyup', (e) => { if (map[e.code]) keys[map[e.code]] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+// --- Mouse: its position on screen turns the camera around the car (left/right all the way round, up/down) ---
+let lookYaw = 0, lookPitch = 0.25, aimYaw = 0, aimPitch = 0.25;
+addEventListener('pointermove', (e) => {
+  // After the view snaps back, the mouse's current spot becomes the new "behind the car" point, so it doesn't jump.
+  if (!base) base = { x: e.clientX, y: e.clientY };
+  aimYaw = THREE.MathUtils.clamp((e.clientX - base.x) / innerWidth * 2 * Math.PI, -Math.PI, Math.PI);
+  aimPitch = THREE.MathUtils.clamp(0.25 - (e.clientY - base.y) / innerHeight * 1.4, -0.15, 1.2);
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { aimYaw = 0; aimPitch = 0.25; base = null; }, 3000); // mouse still for 3 s: back to the driving view
+});
+let idleTimer, base = null;
+document.addEventListener('mouseleave', () => { aimYaw = 0; aimPitch = 0.25; base = null; });
+
+const MAX = 55, ACCEL = 22, BRAKE = 45, DRAG = 6, REVERSE = -12, LANE_M = 6; // m/s, m/s², lane 1 = 6 m from centre
+const player = cars[0];
+const pd = player.userData;
+pd.speed = 0; pd.steer = 0;
+let raceOn = false;
+// --- Race: 3-2-1 countdown, two laps, first over the line after the last lap wins ---
+const LAPS = 2;
+let countdown = 3.999, finished = [], bannerUntil = 0, lastLapShown = false;
+const banner = document.getElementById('banner'), board = document.getElementById('board');
+const show = (html, secs) => { banner.innerHTML = html; bannerUntil = secs ? clock.elapsedTime + secs : Infinity; };
+addEventListener('keydown', (e) => { if (e.code === 'KeyR' && finished.includes(0)) location.reload(); });
+cars.forEach((c) => Object.assign(c.userData, { speed: c.userData.speed ?? 0, push: 0, home: c.userData.lane }));
+
+// --- Collisions between cars, worked out in road space: along the road (m) and across it (m) ---
+const CAR_LEN = 4.6, CAR_WID = 2.7;
+function collide() {
+  for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
+    const a = cars[i].userData, b = cars[j].userData;
+    let along = ((b.u - a.u) % 1 + 1.5) % 1 - 0.5; along *= track.length;   // b ahead of a when > 0
+    const across = (b.lane - a.lane) * LANE_M;
+    const ox = CAR_LEN - Math.abs(along), oy = CAR_WID - Math.abs(across);
+    if (ox <= 0 || oy <= 0) continue;
+    if (ox / CAR_LEN < oy / CAR_WID) {
+      // nose to tail: split the overlap and swap speeds (a bit bouncy)
+      const s = Math.sign(along) || 1;
+      a.u -= (s * ox / 2) / track.length; b.u += (s * ox / 2) / track.length;
+      const back = s > 0 ? a : b, front = s > 0 ? b : a;
+      if (back.speed > front.speed) {
+        const v = back.speed - front.speed;
+        back.speed -= v * 0.75; front.speed += v * 0.6;
+        back.wobble = front.wobble = Math.min(0.08, v * 0.006);
+      }
+    } else {
+      // side by side: push apart and shove sideways, harder the faster they close
+      const s = Math.sign(across) || 1;
+      a.lane -= (s * oy / 2) / LANE_M; b.lane += (s * oy / 2) / LANE_M;
+      const shove = 6 + Math.abs(a.speed - b.speed) * 0.2;
+      a.push = -s * shove; b.push = s * shove;
+      a.speed *= 0.97; b.speed *= 0.97;
+      a.wobble = b.wobble = 0.04;
+    }
+  }
+}
+// --- Mini map: the track from above, the finish line and a dot for every car ---
+const DOT = racerIdx.map((i) => ['#e01f30', '#4caf2a', '#7a3cff', '#ff8a1f'][i]);
+const mm = document.getElementById('minimap'), mg = mm.getContext('2d');
+const path = track.curve.getSpacedPoints(400);
+let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+for (const p of path) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+const mScale = 176 / Math.max(x1 - x0, z1 - z0);
+const toMap = (x, z) => [100 + (x - (x0 + x1) / 2) * mScale, 100 + (z - (z0 + z1) / 2) * mScale];
+function drawMinimap() {
+  mg.clearRect(0, 0, 200, 200);
+  mg.lineJoin = 'round';
+  for (const [w, c] of [[11, '#5a1f45'], [7, '#ffd0e6']]) {
+    mg.beginPath();
+    path.forEach((p, i) => mg[i ? 'lineTo' : 'moveTo'](...toMap(p.x, p.z)));
+    mg.closePath(); mg.lineWidth = w; mg.strokeStyle = c; mg.stroke();
+  }
+  // finish line: a little chequered bar across the road at u = 0
+  const f = track.pointAt(0), [fx, fy] = toMap(f.position.x, f.position.z);
+  mg.save(); mg.translate(fx, fy); mg.rotate(Math.atan2(f.tangent.z, f.tangent.x));
+  for (let a = 0; a < 2; a++) for (let b = 0; b < 4; b++) { mg.fillStyle = (a + b) % 2 ? '#222' : '#fff'; mg.fillRect(-3 + a * 3, -8 + b * 4, 3, 4); }
+  mg.restore();
+  // cars: the player last, so on top, and bigger
+  for (let i = cars.length - 1; i >= 0; i--) {
+    const [x, y] = toMap(cars[i].position.x, cars[i].position.z);
+    mg.beginPath(); mg.arc(x, y, i === 0 ? 7 : 5, 0, Math.PI * 2);
+    mg.fillStyle = DOT[i]; mg.fill(); mg.lineWidth = 2; mg.strokeStyle = '#fff'; mg.stroke();
+  }
+}
+const names = document.getElementById('names');
+const aiSpeeds = [0, 52, 50.5, 49]; // m/s; the player tops out at 55
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 9000);
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+const hud = document.getElementById('hud');
+const camPos = new THREE.Vector3();
+const clock = new THREE.Clock();
+const items = createItems(scene, track, cars, { laneM: LANE_M });
+const cones = createCones(scene, track, cars, { laneM: LANE_M });
+addEventListener('keydown', (e) => { if (e.code === 'Space') { e.preventDefault(); if (raceOn && !finished.includes(0)) items.use(0); } });
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  // player physics, along the road
+  const throttle = (keys.up ? 1 : 0) - (keys.down ? 1 : 0);
+  if (countdown > 0) {
+    countdown -= dt;
+    show(countdown > 0 ? String(Math.ceil(countdown)) : 'צאו!', countdown > 0 ? 0 : 1);
+    if (countdown <= 0) raceOn = true;
+  }
+  const done = finished.includes(0);
+  const cap = pd.inRiver ? 12 : pd.boost > 0 ? 75 : pd.slow > 0 ? 28 : MAX;  // river / turbo / blue gum change the top speed
+  if (!raceOn || done) pd.speed -= Math.sign(pd.speed) * Math.min(Math.abs(pd.speed), (done ? 15 : 100) * dt);
+  else if (throttle > 0) pd.speed += (pd.boost > 0 ? 40 : ACCEL) * dt * Math.max(0, 1 - pd.speed / cap);
+  else if (throttle < 0) pd.speed -= (pd.speed > 0 ? BRAKE : 8) * dt;
+  else pd.speed -= Math.sign(pd.speed) * Math.min(Math.abs(pd.speed), DRAG * dt);
+  if (pd.speed > cap) pd.speed = Math.max(cap, pd.speed - 40 * dt);
+  if (pd.stuck > 0) pd.speed = 0;                                   // stuck in pink gum
+  pd.speed = THREE.MathUtils.clamp(pd.speed, REVERSE, 75);
+  const steerIn = (keys.left ? 1 : 0) - (keys.right ? 1 : 0);
+  pd.steer += (steerIn - pd.steer) * Math.min(1, dt * 8);
+  const grip = Math.min(1, Math.abs(pd.speed) / 12);           // no sideways movement when standing still
+  const lateral = pd.steer * grip * 11 * Math.sign(pd.speed || 1); // m/s sideways
+  pd.lane += ((lateral + pd.push) * dt) / LANE_M;
+  pd.u += (pd.speed * dt) / track.length;
+  pd.yaw += (Math.atan2(lateral, Math.max(Math.abs(pd.speed), 1)) * Math.sign(pd.speed || 1) - pd.yaw) * Math.min(1, dt * 10);
+
+  // computer cars: hold their speed, drift back to their lane after a bump
+  cars.slice(1).forEach((car, j) => {
+    const d = car.userData;
+    let target = raceOn ? aiSpeeds[j + 1] + Math.sin(clock.elapsedTime * 0.3 + j * 2) * 2.5 : 0; // speeds drift a little so places change
+    if (d.boost > 0) target = 72; else if (d.slow > 0) target *= 0.5;
+    if (d.inRiver) target = Math.min(target, 12);
+    d.speed += THREE.MathUtils.clamp(target - d.speed, -30 * dt, (d.boost > 0 ? 25 : 12) * dt);
+    if (d.stuck > 0) d.speed = 0;
+    d.lane += (d.push * dt) / LANE_M + ((d.seek ?? d.home) - d.lane) * Math.min(1, dt * (d.seek != null ? 2 : 0.8));
+    d.u += (d.speed * dt) / track.length;
+    d.yaw *= 1 - Math.min(1, dt * 4);
+  });
+
+  items.update(dt, raceOn);
+  cones.update(dt);
+  // sliding waffle bridge: computer cars line up with the deck on the way in
+  const shift = landmarks.bridgeShift();
+  const toBridge = (d) => (((d.u - track.bridgeU) % 1 + 1.5) % 1 - 0.5) * track.length;   // metres past the bridge middle
+  cars.forEach((car, i) => {
+    const d = car.userData, m = toBridge(d);
+    if (i > 0 && m > -90 && m < track.bridgeHalf) d.seek = THREE.MathUtils.clamp(shift / LANE_M, -0.8, 0.8);
+  });
+  // glowing chevrons on the road: driving over one gives 2.5 s of boost
+  for (const car of cars) {
+    const d = car.userData;
+    if (decor.pads.some((p) => { const m = (((d.u - p.u) % 1 + 1.5) % 1 - 0.5) * track.length; return m > -2 && m < 12 && Math.abs(p.lane - d.lane) * LANE_M < 3; })) d.boost = Math.max(d.boost, 2.5);
+  }
+  collide();
+  // laps: u grows by 1 per lap and starts just behind the line
+  cars.forEach((car, i) => {
+    if (!finished.includes(i) && car.userData.u >= LAPS) {
+      finished.push(i);
+      if (i === 0) show(finished.length === 1 ? '🏆 ניצחת! 🏆<small>מקום ראשון · R למרוץ חדש</small>' : `סיימת במקום ${finished.length}<small>${CARS[finished[0]].name} ניצח · R למרוץ חדש</small>`);
+      else if (finished.length === 1) show(`${CARS[i].name} ניצח!`, 2.5);
+    }
+  });
+  const lap = Math.min(LAPS, Math.max(1, Math.floor(pd.u) + 1));
+  if (lap === LAPS && !lastLapShown) { lastLapShown = true; show('הקפה אחרונה!', 2.5); }
+  cars.forEach((car) => {
+    const d = car.userData;
+    d.push *= 1 - Math.min(1, dt * 5);                        // sideways shove dies out
+    if (Math.abs(d.lane) > 1) { d.lane = Math.sign(d.lane); d.push = 0; d.speed *= 1 - dt * 1.5; } // fence: stops you and slows you
+    d.wobble = (d.wobble ?? 0) * (1 - Math.min(1, dt * 6));
+    // over the river gap and not on the deck: into the chocolate, slow, out on the far bank
+    const m = toBridge(d), overGap = Math.abs(m) < track.bridgeHalf;
+    const here = track.pointAt(d.u, d.lane).position, overWater = overGap && riverDistance(here.x, here.z) < 13;
+    if (overWater && !d.inRiver && Math.abs(d.lane * LANE_M - shift) > 10) {  // car's centre is past the deck's edge
+      d.inRiver = true; d.speed = Math.min(d.speed, 20); d.wobble = 0.08;
+      if (car === player) show('נפלת לנהר השוקולד!', 1.5);
+    }
+    if (!overWater) d.inRiver = false;
+    place(car);
+    const sink = d.inRiver ? -1.3 : 0;
+    d.dip = (d.dip ?? 0) + (sink - (d.dip ?? 0)) * Math.min(1, dt * (sink < d.dip ? 8 : 3));
+    car.position.y += d.dip;
+    car.rotation.y += Math.sin(clock.elapsedTime * 40) * d.wobble;
+    updateCar(car, dt, { speed: d.speed, steer: car === player ? pd.steer : 0, cheer: !!d.held });
+    items.holdPose(car);
+  });
+  landmarks.update(dt);
+  crowd.update(dt);
+
+  // camera: orbit around the car, angle chosen by the mouse
+  lookYaw += (aimYaw - lookYaw) * Math.min(1, dt * 6);
+  lookPitch += (aimPitch - lookPitch) * Math.min(1, dt * 6);
+  const heading = player.rotation.y + Math.PI + lookYaw, dist = 13;
+  camPos.set(Math.sin(heading) * Math.cos(lookPitch), Math.sin(lookPitch), Math.cos(heading) * Math.cos(lookPitch)).multiplyScalar(dist).add(player.position);
+  camPos.y = Math.max(camPos.y, player.position.y + 1.2);
+  camera.position.lerp(camPos, Math.min(1, dt * 12));
+  camera.lookAt(player.position.x, player.position.y + 2, player.position.z);
+
+  sun.target.position.copy(player.position);
+  sun.position.copy(player.position).add(new THREE.Vector3(60, 120, 80));
+  hud.textContent = `מהירות: ${Math.round(Math.abs(pd.speed) * 3.6)} קמ"ש · ` + (pd.boost > 0 ? 'בוסט! · ' : '') + (pd.held ? `ביד: ${ITEMS[pd.held].name} · רווח לזריקה` : 'חיצים לנהיגה · עכבר להסתכל מסביב · אספו ממתק מהכביש');
+  if (clock.elapsedTime > bannerUntil) banner.innerHTML = '';
+  const order = cars.map((c, i) => i).sort((a, b) => {
+    const fa = finished.indexOf(a), fb = finished.indexOf(b);
+    if (fa >= 0 || fb >= 0) return (fa < 0 ? 99 : fa) - (fb < 0 ? 99 : fb);
+    return cars[b].userData.u - cars[a].userData.u;
+  });
+  names.innerHTML = `<b>הקפה ${lap}/${LAPS}</b><br>` + order.map((i, k) => `${k + 1}. <span class="dot" style="background:${DOT[i]}"></span>${i === 0 ? '<b>' + CARS[i].name + ' (את/ה)</b>' : CARS[i].name}`).join('<br>');
+  drawMinimap();
+  renderer.render(scene, camera);
+});
+</script>
+<div id="hud"></div>
+<div id="banner"></div>
+<div id="board"><div id="names"></div><canvas id="minimap" width="200" height="200"></canvas></div>
+</body>
+</html>
